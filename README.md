@@ -39,6 +39,18 @@ on startup; accounts whose owners set their own password are never changed.
 venv\Scripts\python manage.py test workflow
 ```
 
+## Deploy to Vercel (API) + Neon (PostgreSQL)
+
+`vercel.json` runs the API as a Python serverless function. Vercel has no release step, so
+`medical_billing/bootstrap.py` applies migrations and seeds accounts on cold start (set `AUTO_MIGRATE=0` to turn
+that off). Audit logs go to the function logs instead of a file.
+
+1. Create a free Neon project and copy its connection string (pooling off).
+2. In Vercel choose **Add New → Project**, import this repository, and set the environment variables below
+   (`DATABASE_URL` from Neon, `DJANGO_ENV=production`, `DEBUG=False`, `DB_SSL_REQUIRE=True`, `SECRET_KEY`,
+   `PGCRYPTO_KEY`, `CORS_ALLOWED_ORIGINS`).
+3. Deploy, then open `/api/health/`. Generated account passwords appear once in the function logs of the first request.
+
 ## Deploy to Render (API + hosted PostgreSQL)
 
 The repo includes a `render.yaml` blueprint that creates a PostgreSQL database and the API service together.

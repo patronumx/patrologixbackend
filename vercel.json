@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "builds": [
+    {
+      "src": "medical_billing/wsgi.py",
+      "use": "@vercel/python",
+      "config": { "maxLambdaSize": "250mb" }
+    }
+  ],
+  "routes": [
+    { "src": "/(.*)", "dest": "medical_billing/wsgi.py" }
+  ]
+}

@@ -16,8 +16,11 @@ from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+# Vercel's filesystem is read-only except /tmp; audit logs go to the console there instead.
+ON_VERCEL = bool(os.environ.get('VERCEL'))
 LOG_DIR = BASE_DIR / 'logs'
-LOG_DIR.mkdir(exist_ok=True)
+if not ON_VERCEL:
+    LOG_DIR.mkdir(exist_ok=True)
 
 # Load .env file
 load_dotenv(BASE_DIR / '.env')
@@ -36,6 +39,10 @@ ALLOWED_HOSTS = os.environ.get('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(','
 # Render injects the service hostname automatically
 if os.environ.get('RENDER_EXTERNAL_HOSTNAME'):
     ALLOWED_HOSTS.append(os.environ['RENDER_EXTERNAL_HOSTNAME'])
+# Vercel injects the deployment and production hostnames
+for _var in ('VERCEL_URL', 'VERCEL_BRANCH_URL', 'VERCEL_PROJECT_PRODUCTION_URL'):
+    if os.environ.get(_var):
+        ALLOWED_HOSTS.append(os.environ[_var])
 
 CSRF_TRUSTED_ORIGINS = [
     "http://localhost:5173",
@@ -165,6 +172,8 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+# No collectstatic step on Vercel: WhiteNoise serves files straight from the app directories
+WHITENOISE_USE_FINDERS = ON_VERCEL
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.0/ref/settings/#default-auto-field
@@ -255,6 +264,10 @@ LOGGING = {
             "filename": str(LOG_DIR / "hipaa_audit.log"),
             "maxBytes": 10 * 1024 * 1024,  # 10MB per file
             "backupCount": 10,              # keep 10 files = 100MB of audit history
+            "formatter": "hipaa",
+        } if not ON_VERCEL else {
+            "level": "INFO",
+            "class": "logging.StreamHandler",
             "formatter": "hipaa",
         },
         "console": {
