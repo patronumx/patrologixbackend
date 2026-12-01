@@ -1,57 +1,32 @@
-# Nexalith Backend — Production Dockerfile
-# ══════════════════════════════════════════
-# Replaces your existing Dockerfile in nexusbackend/
+# Patrologix Backend — Production Dockerfile
+FROM python:3.12-slim
 
-FROM python:3.12-alpine
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
 
-# System dependencies
-RUN apk update && apk add --no-cache \
-    gcc \
-    musl-dev \
-    postgresql-dev \
-    curl \
-    python3-dev \
-    libffi-dev
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl \
+ && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-# Install Python dependencies
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy app source
 COPY . .
 
-# ─── SECURITY: Remove dev-only admin scripts from production image ───
-RUN rm -rf /app/scripts \
-    /app/force_user.py \
-    /app/reset_passwords.py \
-    /app/seed_users_fixed.py \
-    /app/list_users.py \
-    /app/apply_custom_credentials.py \
-    /app/test_login.py \
-    /app/test_login_std.py \
-    /app/test_ops_login.py \
-    /app/test_ops_login_std.py
+# Remove dev-only scripts and local artifacts from the production image
+RUN rm -rf /app/scripts /app/venv /app/venv2 /app/db.sqlite3 /app/.env \
+    /app/debug_auth.py /app/test_api_login.py /app/test_api_login_urllib.py \
+    /app/scratch_*.py /app/test_pg.py \
+ && mkdir -p /app/logs \
+ && sed -i 's/\r$//' /app/start.sh && chmod +x /app/start.sh
 
-# Create logs directory for HIPAA audit logs
-RUN mkdir -p /app/logs
+RUN DJANGO_ENV=build python manage.py collectstatic --noinput
 
-# Collect static files
-RUN python manage.py collectstatic --noinput
-
-# Expose port
 EXPOSE 8000
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:8000/api/health/ || exit 1
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
+    CMD curl -f http://localhost:${PORT:-8000}/api/health/ || exit 1
 
-# Start gunicorn (runs migrations, user setup, and celery automatically for Render free tier)
-CMD sh -c "python manage.py migrate && python create_users.py && celery -A medical_billing worker --loglevel=info --concurrency=2 & gunicorn medical_billing.wsgi:application \
-     --bind 0.0.0.0:8000 \
-     --workers 4 \
-     --threads 2 \
-     --timeout 120 \
-     --access-logfile - \
-     --error-logfile -"
+CMD ["/app/start.sh"]

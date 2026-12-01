@@ -1,4 +1,5 @@
 import os
+import secrets
 import django
 
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'medical_billing.settings')
@@ -58,17 +59,38 @@ print("\n" + "="*55)
 print("  NEXALITH — USER SEED SCRIPT")
 print("="*55)
 
+IS_PRODUCTION = os.environ.get("DJANGO_ENV") == "production"
+generated = []
+
 for u in users:
     obj, created = User.objects.get_or_create(username=u["username"])
-    obj.set_password(u["password"])
+    if not created:
+        # Never touch existing accounts: passwords may have been changed by their owners.
+        print(f"  [EXISTS]  {u['username']} | role={obj.role}")
+        continue
+
+    env_key = f"SEED_PASSWORD_{u['username'].upper()}"
+    password = os.environ.get(env_key)
+    if not password:
+        if IS_PRODUCTION:
+            password = secrets.token_urlsafe(12)
+            generated.append((u["username"], password))
+        else:
+            password = u["password"]  # local development default
+
+    obj.set_password(password)
     obj.full_name = u["full_name"]
     obj.role = u["role"]
     obj.user_type = u["user_type"]
     obj.is_staff = u["is_staff"]
     obj.is_superuser = u["is_superuser"]
     obj.save()
-    status = "CREATED" if created else "UPDATED"
-    print(f"  [{status}] {u['username']} | role={u['role']}")
+    print(f"  [CREATED] {u['username']} | role={u['role']}")
+
+if generated:
+    print("\n  Generated one-time passwords (change them after first login):")
+    for name, pw in generated:
+        print(f"    {name}: {pw}")
 
 print("="*55)
 print("  All users ready.")

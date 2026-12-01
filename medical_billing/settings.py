@@ -16,6 +16,8 @@ from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+LOG_DIR = BASE_DIR / 'logs'
+LOG_DIR.mkdir(exist_ok=True)
 
 # Load .env file
 load_dotenv(BASE_DIR / '.env')
@@ -31,6 +33,9 @@ SECRET_KEY = os.environ.get('SECRET_KEY', 'django-insecure-nexalith-portal-2026'
 DEBUG = os.environ.get('DEBUG', 'True') == 'True'
 
 ALLOWED_HOSTS = os.environ.get('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
+# Render injects the service hostname automatically
+if os.environ.get('RENDER_EXTERNAL_HOSTNAME'):
+    ALLOWED_HOSTS.append(os.environ['RENDER_EXTERNAL_HOSTNAME'])
 
 CSRF_TRUSTED_ORIGINS = [
     "http://localhost:5173",
@@ -65,6 +70,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware', # CORS first
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -109,6 +115,15 @@ DATABASES = {
         'PORT': os.environ.get('DB_PORT', '5432'),
     }
 }
+
+# Hosted Postgres providers (Render, Neon, Supabase, Railway...) give a single DATABASE_URL
+if os.environ.get('DATABASE_URL'):
+    import dj_database_url
+    DATABASES['default'] = dj_database_url.parse(
+        os.environ['DATABASE_URL'],
+        conn_max_age=600,
+        ssl_require=os.environ.get('DB_SSL_REQUIRE', 'False') == 'True',
+    )
 
 # PGCrypto symmetric encryption key for PHI fields
 PGCRYPTO_KEY = os.environ.get('PGCRYPTO_KEY', SECRET_KEY)
@@ -179,12 +194,18 @@ REST_FRAMEWORK = {
     "DEFAULT_FILTER_BACKENDS": [
         "django_filters.rest_framework.DjangoFilterBackend",
     ],
-    "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
+    "DEFAULT_PAGINATION_CLASS": "workflow.pagination.StandardPagination",
     "PAGE_SIZE": 50,
 }
 
 # CORS Configuration
-CORS_ALLOW_ALL_ORIGINS = True
+# Set CORS_ALLOWED_ORIGINS (comma-separated) in production, e.g. https://your-app.vercel.app
+_cors_origins = [o.strip() for o in os.environ.get('CORS_ALLOWED_ORIGINS', '').split(',') if o.strip()]
+if _cors_origins:
+    CORS_ALLOWED_ORIGINS = _cors_origins
+    CSRF_TRUSTED_ORIGINS = CSRF_TRUSTED_ORIGINS + _cors_origins
+else:
+    CORS_ALLOW_ALL_ORIGINS = True
 
 # ─────────────────────────────────────────────
 # CELERY + REDIS CONFIG (async task queue)
@@ -231,7 +252,7 @@ LOGGING = {
         "hipaa_file": {
             "level": "INFO",
             "class": "logging.handlers.RotatingFileHandler",
-            "filename": "logs/hipaa_audit.log",
+            "filename": str(LOG_DIR / "hipaa_audit.log"),
             "maxBytes": 10 * 1024 * 1024,  # 10MB per file
             "backupCount": 10,              # keep 10 files = 100MB of audit history
             "formatter": "hipaa",
@@ -260,13 +281,17 @@ LOGGING = {
 
 # Force HTTPS in production
 SECURE_SSL_REDIRECT = os.environ.get("DJANGO_ENV") == "production"
-SECURE_HSTS_SECONDS = 0
+# Render/Heroku-style proxies terminate TLS and forward the original scheme
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+# Health checks hit the container over plain HTTP
+SECURE_REDIRECT_EXEMPT = [r"^api/health/$"]
+SECURE_HSTS_SECONDS = 86400 if os.environ.get("DJANGO_ENV") == "production" else 0
 SECURE_HSTS_INCLUDE_SUBDOMAINS = False
 SECURE_HSTS_PRELOAD = False
 SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_BROWSER_XSS_FILTER = False
-SESSION_COOKIE_SECURE = False
-CSRF_COOKIE_SECURE = False
+SESSION_COOKIE_SECURE = os.environ.get("DJANGO_ENV") == "production"
+CSRF_COOKIE_SECURE = os.environ.get("DJANGO_ENV") == "production"
 X_FRAME_OPTIONS = "DENY"
 
 # Session timeout — HIPAA recommends auto-logout after inactivity

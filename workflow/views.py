@@ -33,7 +33,7 @@ class JobViewSet(viewsets.ModelViewSet):
         return queryset.filter(current_role=user.role)
 
     def _check_terminal(self, job):
-        if job.status in ['closed_paid', 'closed_adjusted', 'written_off', 'dismissed']:
+        if job.status in ['closed', 'closed_paid', 'closed_adjusted', 'written_off', 'dismissed']:
             from rest_framework.exceptions import ValidationError
             raise ValidationError("Operational Lockdown: Terminal nodes are read-only artifacts.")
 
@@ -43,7 +43,7 @@ class JobViewSet(viewsets.ModelViewSet):
         job = self.get_object()
         self._check_terminal(job)
 
-        terminal_statuses = ['closed_paid', 'closed_adjusted', 'written_off', 'dismissed']
+        terminal_statuses = ['closed', 'closed_paid', 'closed_adjusted', 'written_off', 'dismissed']
         if job.status in terminal_statuses:
             return Response(
                 {"error": "Terminal jobs cannot be accepted for work."},
@@ -470,7 +470,9 @@ class JobViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def close_job(self, request, pk=None):
-        """Close a job manually (admin only)"""
+        """Close a job manually (admin / operations manager only)"""
+        if request.user.role not in ['admin', 'operations_manager']:
+            return Response({"error": "Only Admin or Operations Manager can close jobs"}, status=status.HTTP_403_FORBIDDEN)
         job = self.get_object()
         self._check_terminal(job)
         
@@ -576,6 +578,23 @@ class JobViewSet(viewsets.ModelViewSet):
             notes=reason
         )
         return Response(JobSerializer(job).data)
+
+    @action(detail=False, methods=['get'])
+    def summary(self, request):
+        """Live counts for the operations dashboard."""
+        from django.db.models import Count, Q
+        completed = ['closed', 'closed_paid', 'closed_adjusted', 'paid_full', 'written_off', 'dismissed']
+        qs = self.get_queryset()
+        totals = qs.aggregate(
+            total=Count('id'),
+            completed=Count('id', filter=Q(status__in=completed)),
+            escalated=Count('id', filter=Q(status='escalated')),
+            on_hold=Count('id', filter=Q(status='on_hold')),
+        )
+        totals['active'] = totals['total'] - totals['completed']
+        totals['completion_rate'] = round(100 * totals['completed'] / totals['total'], 1) if totals['total'] else 0
+        totals['staff_count'] = User.objects.filter(is_active=True).exclude(role='admin').count()
+        return Response(totals)
 
     @action(detail=False, methods=['get'])
     def stuck_jobs(self, request):
@@ -819,7 +838,8 @@ class JobViewSet(viewsets.ModelViewSet):
                     'Payer': 'insurance_provider', 'Insurance': 'insurance_provider', 'Insurance Provider': 'insurance_provider',
                     'Priority': 'priority',
                     'Amount': 'claim_amount', 'Claim Amount': 'claim_amount',
-                    'DOS': 'date_of_service', 'Date of Service': 'date_of_service', 'Created Date': 'date_of_service',
+                    'DOS': 'date_of_service', 'Date of Service': 'date_of_service', 'Service Date': 'date_of_service', 'Created Date': 'date_of_service',
+                    'Notes': 'description', 'Description': 'description',
                     'Status': 'status',
                     'Current Stage': 'current_stage',
                     'Assigned To': 'assigned_to',
@@ -839,26 +859,60 @@ class JobViewSet(viewsets.ModelViewSet):
                     return Response({"error": f"Missing columns: {', '.join(missing)}. Expected at minimum: Job ID/Claim ID, Patient Name"}, status=status.HTTP_400_BAD_REQUEST)
 
                 # Identify extra columns for metadata capture
-                known_cols = ['claim_id', 'patient_name', 'patient_id', 'insurance_provider', 'priority', 'claim_amount', 'date_of_service', 'status', 'current_stage', 'assigned_to']
+                known_cols = ['claim_id', 'patient_name', 'patient_id', 'insurance_provider', 'priority', 'claim_amount', 'date_of_service', 'description', 'status', 'current_stage', 'assigned_to']
                 extra_cols = [col for col in df.columns if col not in known_cols]
+
+                def clean(value, default=None):
+                    return default if pd.isna(value) else value
+
+                def json_safe(value):
+                    if hasattr(value, 'isoformat'):
+                        return value.isoformat()
+                    if hasattr(value, 'item'):  # numpy scalar
+                        return value.item()
+                    return value
+
+                valid_priorities = {c[0] for c in Job.PRIORITY_CHOICES}
 
                 created_count = 0
                 errors = []
 
-                with transaction.atomic():
-                    for index, row in df.iterrows():
-                        try:
-                            # Capture tactical metadata
-                            meta_data = {col: row[col] for col in extra_cols if pd.notna(row.get(col))}
+                for index, row in df.iterrows():
+                    try:
+                        claim_id = clean(row['claim_id'])
+                        patient_name = clean(row['patient_name'])
+                        if claim_id is None or patient_name is None:
+                            errors.append(f"Row {index+2}: Claim ID and Patient Name are required")
+                            continue
+                        claim_id = str(claim_id).strip()
+                        if Job.objects.filter(claim_id=claim_id).exists():
+                            errors.append(f"Row {index+2}: Claim ID {claim_id} already exists, skipped")
+                            continue
 
-                            # Create Job with flexible fields (use defaults for missing columns)
+                        meta_data = {col: json_safe(row[col]) for col in extra_cols if pd.notna(row.get(col))}
+
+                        priority = str(clean(row.get('priority'), 'normal')).strip().lower()
+                        if priority not in valid_priorities:
+                            priority = 'normal'
+
+                        dos = clean(row.get('date_of_service'))
+                        if dos is not None:
+                            dos = pd.to_datetime(dos, errors='coerce')
+                            dos = None if pd.isna(dos) else dos.date()
+
+                        description = clean(row.get('description'))
+
+                        # Savepoint per row so one bad row doesn't abort the rest (PostgreSQL)
+                        with transaction.atomic():
                             job = Job.objects.create(
-                                claim_id=str(row['claim_id']),
-                                patient_name=row['patient_name'],
-                                patient_id=str(row.get('patient_id', '')),
-                                insurance_provider=row.get('insurance_provider', 'N/A'),
-                                priority=str(row.get('priority', 'normal')).lower(),
-                                claim_amount=row.get('claim_amount', 0),
+                                claim_id=claim_id,
+                                patient_name=str(patient_name),
+                                patient_id=str(clean(row.get('patient_id'), '')),
+                                insurance_provider=str(clean(row.get('insurance_provider'), 'N/A')),
+                                priority=priority,
+                                claim_amount=clean(row.get('claim_amount'), 0),
+                                date_of_service=dos,
+                                description=str(description) if description is not None else None,
                                 created_by=request.user,
                                 status='draft',
                                 metadata=meta_data
@@ -878,10 +932,10 @@ class JobViewSet(viewsets.ModelViewSet):
                                 notes=f"Imported from {file_obj.name}"
                             )
                             
-                            created_count += 1
-                        except Exception as e:
-                            errors.append(f"Row {index+2}: {str(e)}")
-                
+                        created_count += 1
+                    except Exception as e:
+                        errors.append(f"Row {index+2}: {str(e)}")
+
                 return Response({
                     "message": f"Successfully created {created_count} jobs.",
                     "warnings": errors

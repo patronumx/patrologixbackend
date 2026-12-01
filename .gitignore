@@ -51,3 +51,7 @@ venv.bak/
 
 # Project specific
 out.txt
+
+# Collected static files (built at deploy time)
+staticfiles/
+!.env.example
