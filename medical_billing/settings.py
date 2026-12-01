@@ -30,7 +30,14 @@ load_dotenv(BASE_DIR / '.env')
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.environ.get('SECRET_KEY', 'django-insecure-nexalith-portal-2026')
+SECRET_KEY = os.environ.get('SECRET_KEY')
+if not SECRET_KEY and ON_VERCEL and os.environ.get('DATABASE_URL'):
+    # Vercel has no "generate secret" option. Derive a stable key from the (secret) database URL so a
+    # deploy works with only DATABASE_URL set. Set SECRET_KEY and PGCRYPTO_KEY explicitly (to the current
+    # values) before rotating the database password, or encrypted fields become unreadable.
+    import hashlib
+    SECRET_KEY = hashlib.sha256(('patrologix-secret-key:' + os.environ['DATABASE_URL']).encode()).hexdigest()
+SECRET_KEY = SECRET_KEY or 'django-insecure-nexalith-portal-2026'
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.environ.get('DEBUG', 'True') == 'True'
