@@ -62,21 +62,30 @@ print("="*55)
 IS_PRODUCTION = os.environ.get("DJANGO_ENV") == "production"
 generated = []
 
+def production_password(username):
+    """SEED_PASSWORD_<USERNAME> if set, otherwise a random one that is printed once."""
+    password = os.environ.get(f"SEED_PASSWORD_{username.upper()}")
+    if not password:
+        password = secrets.token_urlsafe(12)
+        generated.append((username, password))
+    return password
+
+
 for u in users:
     obj, created = User.objects.get_or_create(username=u["username"])
     if not created:
-        # Never touch existing accounts: passwords may have been changed by their owners.
-        print(f"  [EXISTS]  {u['username']} | role={obj.role}")
+        # In production, an account still using the publicly known development password
+        # (from this script's history) is rotated. Any other password was set by its owner
+        # and is never touched.
+        if IS_PRODUCTION and obj.check_password(u["password"]):
+            obj.set_password(production_password(u["username"]))
+            obj.save(update_fields=["password"])
+            print(f"  [ROTATED] {u['username']} | was using the public default password")
+        else:
+            print(f"  [EXISTS]  {u['username']} | role={obj.role}")
         continue
 
-    env_key = f"SEED_PASSWORD_{u['username'].upper()}"
-    password = os.environ.get(env_key)
-    if not password:
-        if IS_PRODUCTION:
-            password = secrets.token_urlsafe(12)
-            generated.append((u["username"], password))
-        else:
-            password = u["password"]  # local development default
+    password = production_password(u["username"]) if IS_PRODUCTION else u["password"]
 
     obj.set_password(password)
     obj.full_name = u["full_name"]
@@ -88,7 +97,7 @@ for u in users:
     print(f"  [CREATED] {u['username']} | role={u['role']}")
 
 if generated:
-    print("\n  Generated one-time passwords (change them after first login):")
+    print("\n  New passwords (shown once; change them after first login):")
     for name, pw in generated:
         print(f"    {name}: {pw}")
 

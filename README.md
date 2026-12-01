@@ -30,6 +30,8 @@ API: http://localhost:8000/api/ · Health: http://localhost:8000/api/health/
 `admin`, `ops_manager`, `billing_staff`, `payment_staff`, `ar_staff`.
 Locally they get the development passwords defined in the script. In production (`DJANGO_ENV=production`)
 each gets either `SEED_PASSWORD_<USERNAME>` from the environment or a random password printed once in the deploy log.
+Existing production accounts that still use one of the old public development passwords are rotated the same way
+on startup; accounts whose owners set their own password are never changed.
 
 ### Tests
 
